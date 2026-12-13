@@ -46,6 +46,12 @@ Lorem Ipsum dolor sit amet.
 
 -->
 
+_______________________________________________________________________________
+
+## [0.5.1] - 2026-12-13
+
+### Fixed
+- Maximum `typer` version is now pinned to prevent breaking `typer` changes from breaking the CLI. The CLI will have to be rewritten in a future version.
 
 _______________________________________________________________________________
 
