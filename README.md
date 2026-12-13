@@ -179,9 +179,9 @@ context = cy_serial_bridge.CyScbContext()
 
 First, you must open the device and set the configuration:
 ```python
-with context.open_device(cy_serial_bridge.DEFAULT_VID, 
-                         cy_serial_bridge.DEFAULT_PID, 
-                         cy_serial_bridge.OpenMode.I2C_CONTROLLER) as bridge:
+with context.open_device(
+    cy_serial_bridge.DEFAULT_VID, cy_serial_bridge.DEFAULT_PID, cy_serial_bridge.OpenMode.I2C_CONTROLLER
+) as bridge:
     bridge.set_i2c_configuration(cy_serial_bridge.driver.CyI2CConfig(frequency=400000))
 ```
 
@@ -206,9 +206,9 @@ Note: There appears to be a bug with the chip where I2C writes (and reads?) of o
 Similarly, it's possible to open the serial bridge in SPI mode:
 
 ```python
-with context.open_device(cy_serial_bridge.DEFAULT_VID, 
-                         cy_serial_bridge.DEFAULT_PID, 
-                         cy_serial_bridge.OpenMode.SPI_CONTROLLER) as bridge:
+with context.open_device(
+    cy_serial_bridge.DEFAULT_VID, cy_serial_bridge.DEFAULT_PID, cy_serial_bridge.OpenMode.SPI_CONTROLLER
+) as bridge:
     bridge.set_spi_configuration(cy_serial_bridge.driver.CySPIConfig(frequency=1000000))
 ```
 
@@ -226,12 +226,12 @@ This will send the data from `tx_bytes` out the MOSI line and save the data from
 In UART CDC mode, the serial bridge acts as a standard USB-serial converter.  Luckily, Python already has the pyserial library to interact with such devices.  So, when you open a device in UART_CDC mode, you get back a `serial.Serial` instance that you can use as you would any serial port.
 
 ```python
-with context.open_device(cy_serial_bridge.DEFAULT_VID, 
-                         cy_serial_bridge.DEFAULT_PID, 
-                         cy_serial_bridge.OpenMode.UART_CDC) as serial_port:
+with context.open_device(
+    cy_serial_bridge.DEFAULT_VID, cy_serial_bridge.DEFAULT_PID, cy_serial_bridge.OpenMode.UART_CDC
+) as serial_port:
     serial_port.baudrate = 115200
     serial_port.timeout = 0.1
-    
+
     serial_port.write(b"Hello world!")
     response = serial_port.read(10)
 ```
