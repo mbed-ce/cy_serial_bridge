@@ -905,7 +905,7 @@ class CySPIMode(Enum):
     """
     Enumeration defining SPI protocol types supported by USB Serial SPI module.
 
-    Values have the form (protocol enum value, CPHA value, CPOL value).
+    Values have the form (protocol enum value, CPOL value, CPHA value).
     Note that for "regular" SPI, you probably want one of the MOTOROLA modes.
     """
 
@@ -1055,8 +1055,8 @@ class CySPIControllerBridge(CySerBridgeBase):
             1,  # isMaster (always set to 1 here)
             config.continuous_ssel,  # isContinuous
             config.ti_select_precede,  # isSelectPrecede
-            config.mode.value[1],  # cpha
-            config.mode.value[2],  # cpol
+            config.mode.value[2],  # cpha
+            config.mode.value[1],  # cpol
             0,  # isLoopback (seems unused in Cypress driver)
         )
 
@@ -1090,7 +1090,7 @@ class CySPIControllerBridge(CySerBridgeBase):
         cpol = config_unpacked[9]
         spi_mode: CySPIMode | None = None
         for mode_value in CySPIMode:
-            if mode_value.value == (standard, cpha, cpol):
+            if mode_value.value == (standard, cpol, cpha):
                 spi_mode = mode_value
 
         if spi_mode is None:
