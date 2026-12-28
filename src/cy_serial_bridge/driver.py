@@ -905,7 +905,7 @@ class CySPIMode(Enum):
     """
     Enumeration defining SPI protocol types supported by USB Serial SPI module.
 
-    Values have the form (protocol enum value, CPHA value, CPOL value).
+    Values have the form (protocol enum value, CPOL value, CPHA value).
     Note that for "regular" SPI, you probably want one of the MOTOROLA modes.
     """
 
@@ -1011,17 +1011,53 @@ class CySPIControllerBridge(CySerBridgeBase):
             timeout=self.timeout,
         )
 
-    def _spi_is_write_done(self) -> bool:
+    @staticmethod
+    def _compute_deadline(io_timeout: int) -> float | None:
+        if io_timeout == 0:
+            return None  # Wait indefinitely
+        return time.monotonic() + io_timeout / 1000
+
+    @staticmethod
+    def _remaining_timeout(deadline: float | None) -> int:
+        # libusb interprets zero as unlimited, not expired.
+        if deadline is None:
+            return 0
+        remaining = ceil((deadline - time.monotonic()) * 1000)
+        if remaining <= 0:
+            raise usb1.USBErrorTimeout
+        return remaining
+
+    def _bulk_read_exact(self, size: int, deadline: float | None, initial_data: ByteSequence = b"") -> bytearray:
+        """Collect one SPI response, which may span multiple USB bulk IN transfers."""
+        # Cypress used fixed 64-byte reads on macOS for a reported libusb bug.
+        # Here we request the full remainder and handle short reads on any platform.
+        data = bytearray(initial_data)
+        while len(data) < size:
+            chunk = self.dev.bulkRead(self.ep_in, size - len(data), timeout=self._remaining_timeout(deadline))
+            if not chunk:
+                message = f"Empty bulk read after receiving {len(data)} of {size} bytes"
+                raise CySerialBridgeError(message)
+            data.extend(chunk)
+
+        if len(data) > size:
+            message = f"Expected {size} bytes but received {len(data)} bytes from bulk read"
+            raise CySerialBridgeError(message)
+        return data
+
+    def _spi_is_write_done(self, timeout: int | None = None) -> bool:
         """
         Poll the SPI status indicator to determine if a write is done
         """
+        if timeout is None:
+            timeout = self.timeout
+
         spi_status = self.dev.controlRead(
             request_type=CY_VENDOR_REQUEST_DEVICE_TO_HOST,
             request=CyVendorCmds.CY_SPI_GET_STATUS_CMD,
             value=self.scb_index << CY_SCB_INDEX_POS,
             index=0,
             length=CySpi.GET_STATUS_LEN,
-            timeout=self.timeout,
+            timeout=timeout,
         )
 
         return spi_status == b"\x00\x00\x00\x00"
@@ -1055,8 +1091,8 @@ class CySPIControllerBridge(CySerBridgeBase):
             1,  # isMaster (always set to 1 here)
             config.continuous_ssel,  # isContinuous
             config.ti_select_precede,  # isSelectPrecede
-            config.mode.value[1],  # cpha
-            config.mode.value[2],  # cpol
+            config.mode.value[2],  # cpha
+            config.mode.value[1],  # cpol
             0,  # isLoopback (seems unused in Cypress driver)
         )
 
@@ -1090,7 +1126,7 @@ class CySPIControllerBridge(CySerBridgeBase):
         cpol = config_unpacked[9]
         spi_mode: CySPIMode | None = None
         for mode_value in CySPIMode:
-            if mode_value.value == (standard, cpha, cpol):
+            if mode_value.value == (standard, cpol, cpha):
                 spi_mode = mode_value
 
         if spi_mode is None:
@@ -1182,6 +1218,8 @@ class CySPIControllerBridge(CySerBridgeBase):
         if io_timeout is None:
             io_timeout = self._compute_timeout(read_len)
 
+        deadline = self._compute_deadline(io_timeout)
+
         # Set up transfer
         self.dev.controlWrite(
             request_type=CY_VENDOR_REQUEST_HOST_TO_DEVICE,
@@ -1192,20 +1230,8 @@ class CySPIControllerBridge(CySerBridgeBase):
             timeout=io_timeout,
         )
 
-        # Get data.
-        # It seems like the hardware can send multiple packets.
         try:
-            # Note: the Cypress driver had special logic that would, on Mac, split the bulk transfer into
-            # 64 byte read chunks.  The comments said it was to work around a libusb bug.  No idea
-            # if this is still an issue, but for now I decided to KISS by not doing that.
-
-            result: bytearray = self.dev.bulkRead(self.ep_in, read_len, timeout=io_timeout)
-
-            if len(result) != read_len:
-                message = f"Expected {read_len} bytes but only received {len(result)} bytes from bulk read!"
-                raise CySerialBridgeError(message)
-
-            return result
+            return self._bulk_read_exact(read_len, deadline)
 
         except Exception:
             # If anything went wrong, try and reset the SPI module so that the next transaction works
@@ -1233,6 +1259,8 @@ class CySPIControllerBridge(CySerBridgeBase):
         if io_timeout is None:
             io_timeout = self._compute_timeout(len(tx_data))
 
+        deadline = self._compute_deadline(io_timeout)
+
         # Set up transfer
         self.dev.controlWrite(
             request_type=CY_VENDOR_REQUEST_HOST_TO_DEVICE,
@@ -1248,13 +1276,12 @@ class CySPIControllerBridge(CySerBridgeBase):
             tx_transfer = self.dev.getTransfer()
             rx_transfer = self.dev.getTransfer()
 
-            tx_transfer.setBulk(self.ep_out, tx_data, timeout=io_timeout)
-            rx_transfer.setBulk(self.ep_in, len(tx_data), timeout=io_timeout)
+            remaining = self._remaining_timeout(deadline)
+            tx_transfer.setBulk(self.ep_out, tx_data, timeout=remaining)
+            rx_transfer.setBulk(self.ep_in, len(tx_data), timeout=remaining)
 
             tx_transfer.submit()
             rx_transfer.submit()
-
-            start_time = time.time()
 
             # Wait for both transfers to finish, polling libusb until they are.
             while tx_transfer.isSubmitted() or rx_transfer.isSubmitted():
@@ -1271,9 +1298,6 @@ class CySPIControllerBridge(CySerBridgeBase):
                     # Reference: https://libusb.sourceforge.io/api-1.0/libusb_mtasync.html#Using
                     self.context.usb_context.handleEvents()
 
-                if (time.time() - start_time) > io_timeout:
-                    raise usb1.USBErrorTimeout
-
             if tx_transfer.getStatus() == usb1.TRANSFER_STALL:
                 # Attempt to handle pipe errors similarly to how the original driver did.
                 self.dev.clearHalt(self.ep_out)
@@ -1286,20 +1310,17 @@ class CySPIControllerBridge(CySerBridgeBase):
                 message = "Rx transfer failed with error " + repr(rx_transfer.getStatus())
                 raise CySerialBridgeError(message)
 
-            if rx_transfer.getActualLength() != len(tx_data):
-                message = f"Expected {len(tx_data)} bytes but only received {rx_transfer.getActualLength()} bytes from bulk read!"
-                raise CySerialBridgeError(message)
+            # The USB buffer is allocated for the requested size, but may
+            # # contain fewer valid bytes. Keep only the bytes actually received.
+            initial_data = rx_transfer.getBuffer()[: rx_transfer.getActualLength()]
+            result = self._bulk_read_exact(len(tx_data), deadline, initial_data)
 
             # Poll for write completion.  Oddly, unlike I2C, there is no interrupt functionality to tell when
             # the transfer is complete.
-            while not self._spi_is_write_done():
+            while not self._spi_is_write_done(self._remaining_timeout(deadline)):
                 time.sleep(0.001)
 
-                if time.time() > start_time + io_timeout:
-                    message = "Timeout waiting for SPI write completion!"
-                    raise CySerialBridgeError(message)
-
-            return rx_transfer.getBuffer()
+            return result
 
         except Exception:
             # If anything went wrong, try and reset the SPI module so that the next transaction works
