@@ -48,6 +48,13 @@ Lorem Ipsum dolor sit amet.
 
 _______________________________________________________________________________
 
+## [0.5.3] - 2026-12-26
+
+### Fixed
+- Handle SPI responses split across multiple USB bulk IN transfers in `spi_transfer()` and `spi_read()` (#9).
+
+_______________________________________________________________________________
+
 ## [0.5.1] - 2026-12-13
 
 ### Fixed
